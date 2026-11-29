@@ -1,0 +1,8 @@
+{% for heading, paragraphs in sections %}
+<section class="report-block">
+  <h3>{{ heading }}</h3>
+  {% for paragraph in paragraphs %}
+  <p>{{ paragraph }}</p>
+  {% endfor %}
+</section>
+{% endfor %}

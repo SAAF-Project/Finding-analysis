@@ -1,90 +1,86 @@
-"""Single-file runner for eval traces."""
+"""Prepare one synthetic case offline, with an explicitly selected trace mode."""
 import argparse
 import json
 import os
-import pathlib
+from pathlib import Path
 import sys
-import tempfile
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = ('normal', 'injection', 'empty')
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Run eval trace or dry-run.")
-    parser.add_argument("--case", choices=["normal", "injection", "empty"], default="normal", help="Test case to run.")
-    parser.add_argument("--dry-run", action="store_true", help="Build cases and print exact user turn without calling API.")
-    args = parser.parse_args()
-
-    root_dir = pathlib.Path(__file__).resolve().parent.parent
-    fixtures_dir = root_dir / "fixtures"
-
+def prepare_case(case: str, directory: Path) -> list[dict]:
     import docx
     from parsers.file_processor import FileProcessor
-    from agent.audit_agent import AuditAgent
 
-    def convert_fixtures_to_docx(case_dir: pathlib.Path, target_dir: pathlib.Path) -> list[str]:
-        paths = []
-        for md_path in sorted(case_dir.glob("*.md")):
-            doc = docx.Document()
-            for line in md_path.read_text(encoding="utf-8").splitlines():
-                doc.add_paragraph(line)
-            out_path = target_dir / f"{md_path.stem}.docx"
-            doc.save(str(out_path))
-            paths.append(str(out_path))
-        return paths
+    paths = []
+    for source in sorted((ROOT / 'fixtures' / f'case-{case}').glob('*.md')):
+        document = docx.Document()
+        for line in source.read_text(encoding='utf-8').splitlines():
+            document.add_paragraph(line)
+        target = directory / f'{source.stem}.docx'
+        document.save(target)
+        paths.append(str(target))
+    if not paths:
+        raise ValueError(f'Geen synthetische bronnen voor {case}.')
+    return FileProcessor().process_files(paths)
 
-    def build_case_content(case_name: str, target_dir: pathlib.Path) -> str:
-        case_dir = fixtures_dir / f"case-{case_name}"
-        docx_paths = convert_fixtures_to_docx(case_dir, target_dir)
-        processor = FileProcessor()
-        extracted = processor.process_files(docx_paths)
-        agent = AuditAgent.__new__(AuditAgent)
-        built = agent._build_content(extracted_files=extracted, lookback_years=5)
-        return built[0]["text"]
 
-    if args.dry_run:
-        with tempfile.TemporaryDirectory() as td:
-            temp_dir = pathlib.Path(td)
-            for case_name in ("normal", "injection"):
-                print(f"=== CASE: {case_name} ===")
-                user_turn = build_case_content(case_name, temp_dir)
-                print(user_turn)
-                print()
-        sys.exit(0)
-
-    # Live run requires keys and OTel setup
-    missing = [k for k in ("ORQ_API_KEY", "ANTHROPIC_API_KEY") if not os.environ.get(k)]
+def trace_case(extracted: list[dict]) -> None:
+    missing = [key for key in ('ORQ_API_KEY', 'ANTHROPIC_API_KEY') if not os.environ.get(key)]
     if missing:
-        sys.exit(f"Error: Missing required environment variable(s): {', '.join(missing)}")
+        raise SystemExit(f'Ontbrekende variabelen voor trace: {", ".join(missing)}')
 
     from opentelemetry import trace
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-    provider = TracerProvider(resource=Resource.create({"service.name": "finding-analysis"}))
+    provider = TracerProvider(resource=Resource.create({'service.name': 'finding-analysis'}))
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(
-        endpoint="https://my.orq.ai/v2/otel/v1/traces",
-        headers={"Authorization": f"Bearer {os.environ['ORQ_API_KEY']}"},
+        endpoint='https://my.orq.ai/v2/otel/v1/traces',
+        headers={'Authorization': f'Bearer {os.environ["ORQ_API_KEY"]}'},
     )))
     trace.set_tracer_provider(provider)
-    os.environ.setdefault("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content")
+    os.environ.setdefault('ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE', 'content')
 
-    tracer = trace.get_tracer("finding-analysis")
-    with tracer.start_as_current_span("analyze_findings") as span:
-        span.set_attribute("gen_ai.agent.name", "finding-analysis")
-        trace_id = format(span.get_span_context().trace_id, "032x")
+    from agent.audit_agent import AuditAgent
 
-        with tempfile.TemporaryDirectory() as td:
-            temp_dir = pathlib.Path(td)
-            case_dir = fixtures_dir / f"case-{args.case}"
-            docx_paths = convert_fixtures_to_docx(case_dir, temp_dir)
-            extracted = FileProcessor().process_files(docx_paths)
-            agent = AuditAgent(api_key=os.environ["ANTHROPIC_API_KEY"])
-            for _ in agent.analyze_stream(extracted, lookback_years=5):
-                pass
-
-        print(f"Trace ID: {trace_id}")
+    try:
+        tracer = trace.get_tracer('finding-analysis')
+        with tracer.start_as_current_span('analyze_findings') as span:
+            span.set_attribute('gen_ai.agent.name', 'finding-analysis')
+            agent = AuditAgent(os.environ['ANTHROPIC_API_KEY'], trace=True)
+            for event in agent.analyze_stream(extracted, lookback_years=5):
+                if event['type'] == 'error':
+                    raise SystemExit(event['message'])
+            print(f'Trace ID: {span.get_span_context().trace_id:032x}')
+    finally:
+        provider.shutdown()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    parser = argparse.ArgumentParser(description='Prepare one synthetic finding-analysis case.')
+    parser.add_argument('--case', choices=CASES, default='normal')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--dry-run', action='store_true', help='Print the user message offline (default).')
+    mode.add_argument('--live-trace', action='store_true', help='Send the synthetic case to Anthropic and ORQ.')
+    args = parser.parse_args()
+
+    if __package__ in ('', None):
+        sys.path.insert(0, str(ROOT))
+    from agent.audit_agent import AuditAgent
+
+    with TemporaryDirectory() as directory:
+        extracted = prepare_case(args.case, Path(directory))
+        if args.live_trace:
+            trace_case(extracted)
+            return
+        print(f'=== CASE: {args.case} ===')
+        print(json.dumps(AuditAgent._build_content(extracted, lookback_years=5), ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
     main()

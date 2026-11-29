@@ -1,0 +1,27 @@
+name: Finding-analysis
+repo: SAAF-Project/Finding-analysis
+island: reporting
+maturity: building
+category: Audit Reporting
+language: Python
+depends_on: []
+tags: [audit-planning, historical-findings, human-review]
+description: "Leest historische auditdocumenten en maakt een concept met relevante bevindingen, bronstatus en aandachtspunten."
+confirmed: false
+mandate:
+  purpose: "Ondersteun auditplanning met een brongebonden concept voor menselijke beoordeling."
+  allowed_tools:
+    - read_selected_documents
+    - optionally_read_selected_sharepoint_folder
+    - request_anthropic_analysis
+    - write_local_draft_exports
+  forbidden_actions:
+    - action: approve_audit_work
+      rationale: "De auditor controleert de bron en beslist over gebruik en vervolg."
+    - action: alter_source_material_or_publish_results
+      rationale: "Bronnen blijven intact en resultaten worden alleen lokaal als concept aangeboden."
+    - action: silently_ignore_unread_material
+      rationale: "De uitvoer toont de ondersteunde bronextractie, beperkingen en leesfouten."
+  trusted_inputs: [validated_auditor_parameters]
+  human_approval_required_for: [use_in_audit_work, acting_on_an_advisory_finding]
+  evidence_policy: cite_only_given_context

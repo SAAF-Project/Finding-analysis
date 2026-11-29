@@ -1,7 +1,11 @@
 import os
 import base64
 import io
+from pathlib import Path
 from typing import Any
+
+IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}
+SUPPORTED_EXTENSIONS = {'.pdf', '.pptx', '.xlsx', '.docx', *IMAGE_EXTENSIONS}
 
 
 class FileProcessor:
@@ -12,67 +16,71 @@ class FileProcessor:
     MAX_PDF_PAGES = 15
     MAX_IMAGES = 4             # max afbeeldingen naar Claude
 
-    def process_single_file(self, filepath: str) -> dict[str, Any] | None:
-        """Process one file and return a single result dict, or None on failure."""
-        results = self.process_files([filepath])
-        return results[0] if results else None
+    def process_single_file(self, filepath: str) -> dict[str, Any]:
+        """Return extracted content or a record explaining why it was not read."""
+        return self.process_files([filepath])[0]
+
+    @staticmethod
+    def unread(filename: str, reason: str) -> dict[str, Any]:
+        return {
+            'filename': filename, 'type': Path(filename).suffix.lstrip('.').lower(),
+            'text': '', 'image_data': None, 'metadata': {},
+            'coverage': {'bestand': filename, 'status': 'niet gelezen', 'toelichting': reason},
+        }
 
     def process_files(self, filepaths: list[str]) -> list[dict[str, Any]]:
         results = []
         image_count = 0
 
         for filepath in filepaths:
-            if not os.path.exists(filepath):
-                continue
-
             ext = os.path.splitext(filepath)[1].lower()
             filename = os.path.basename(filepath)
+            if not os.path.isfile(filepath):
+                results.append(self.unread(filename, 'Bestand ontbreekt.'))
+                continue
 
             try:
                 if ext == '.pdf':
                     data = self._process_pdf(filepath, filename)
                 elif ext == '.pptx':
                     data = self._process_pptx(filepath, filename)
-                elif ext in ('.xlsx', '.xls'):
+                elif ext == '.xlsx':
                     data = self._process_xlsx(filepath, filename)
                 elif ext == '.docx':
                     data = self._process_docx(filepath, filename)
-                elif ext in ('.png', '.jpg', '.jpeg', '.gif', '.webp'):
+                elif ext in IMAGE_EXTENSIONS:
                     if image_count < self.MAX_IMAGES:
                         data = self._process_image(filepath, filename)
                         image_count += 1
                     else:
-                        data = {
-                            'filename': filename, 'type': 'image',
-                            'text': f'[{filename}: overgeslagen — max {self.MAX_IMAGES} afbeeldingen bereikt]',
-                            'image_data': None, 'metadata': {}
-                        }
+                        results.append(self.unread(filename, f'Maximum van {self.MAX_IMAGES} afbeeldingen bereikt.'))
+                        continue
                 else:
+                    results.append(self.unread(filename, 'Bestandsformaat niet ondersteund.'))
                     continue
 
+                text = data['text']
+                if not text.strip() and not data['image_data']:
+                    results.append(self.unread(filename, 'Geen extraheerbare tekst.'))
+                    continue
+                limitations = data.pop('limitations', [])
+                if len(text) > self.MAX_TEXT_PER_FILE:
+                    data['text'] = text[:self.MAX_TEXT_PER_FILE]
+                    limitations.append(f'Eerste {self.MAX_TEXT_PER_FILE} van {len(text)} tekens verwerkt.')
+                data['coverage'] = {
+                    'bestand': filename,
+                    'status': 'deels gelezen' if limitations else 'gelezen',
+                    'toelichting': ' '.join(limitations),
+                }
                 results.append(data)
-
-            except Exception as exc:
-                results.append({
-                    'filename': filename,
-                    'type': ext.lstrip('.'),
-                    'text': f'[Verwerkingsfout: {exc}]',
-                    'image_data': None,
-                    'metadata': {},
-                    'error': str(exc),
-                })
+            except Exception:
+                results.append(self.unread(filename, 'Bestand kon niet worden geopend of uitgelezen.'))
 
         return results
 
     # ------------------------------------------------------------------ #
     #  Helpers                                                             #
     # ------------------------------------------------------------------ #
-
-    def _truncate(self, text: str) -> str:
-        if len(text) > self.MAX_TEXT_PER_FILE:
-            return (text[:self.MAX_TEXT_PER_FILE]
-                    + f'\n\n[... Tekst ingekort: {len(text)} → {self.MAX_TEXT_PER_FILE} tekens ...]')
-        return text
 
     # ------------------------------------------------------------------ #
     #  File-type parsers                                                   #
@@ -82,7 +90,7 @@ class FileProcessor:
         import pdfplumber
 
         parts = []
-        page_count = 0
+        empty_pages = 0
 
         with pdfplumber.open(filepath) as pdf:
             page_count = len(pdf.pages)
@@ -90,18 +98,22 @@ class FileProcessor:
                 text = page.extract_text() or ''
                 if text.strip():
                     parts.append(f'[Pagina {i + 1}]\n{text}')
+                else:
+                    empty_pages += 1
 
-        full_text = '\n\n'.join(parts)
-        is_scan = len(full_text.strip()) < 200 and page_count > 0
+        limitations = []
+        if page_count > self.MAX_PDF_PAGES:
+            limitations.append(f'Eerste {self.MAX_PDF_PAGES} van {page_count} pagina’s bekeken.')
+        if empty_pages:
+            limitations.append(f'{empty_pages} bekeken pagina’s zonder extraheerbare tekst.')
 
         return {
             'filename': filename,
             'type': 'pdf',
-            'text': self._truncate(full_text) if full_text.strip()
-                    else '[PDF zonder extraheerbare tekst — waarschijnlijk een scan of beveiligd bestand]',
+            'text': '\n\n'.join(parts),
             'image_data': None,
-            'is_scan': is_scan,
             'metadata': {'pages': page_count},
+            'limitations': limitations,
         }
 
     def _process_pptx(self, filepath: str, filename: str) -> dict:
@@ -136,7 +148,7 @@ class FileProcessor:
         return {
             'filename': filename,
             'type': 'pptx',
-            'text': self._truncate('\n\n'.join(slides_content)),
+            'text': '\n\n'.join(slides_content),
             'image_data': None,
             'metadata': {'slides': len(prs.slides)},
         }
@@ -147,30 +159,30 @@ class FileProcessor:
         wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
         all_sheets = []
 
-        for sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            rows_text = [f'[Tabblad: {sheet_name}]']
-            row_count = 0
-
-            for row in ws.iter_rows(values_only=True):
-                if row_count >= self.MAX_ROWS_PER_SHEET:
-                    rows_text.append(f'[... nog meer rijen ...]')
-                    break
-                if any(v is not None for v in row):
+        limitations = []
+        sheet_names = wb.sheetnames
+        try:
+            for sheet_name in sheet_names:
+                rows_text = []
+                for row in wb[sheet_name].iter_rows(values_only=True):
+                    if not any(v is not None for v in row):
+                        continue
+                    if len(rows_text) == self.MAX_ROWS_PER_SHEET:
+                        limitations.append(f'{sheet_name}: eerste {self.MAX_ROWS_PER_SHEET} gevulde rijen verwerkt.')
+                        break
                     rows_text.append(' | '.join('' if v is None else str(v) for v in row))
-                    row_count += 1
-
-            if row_count:
-                all_sheets.append('\n'.join(rows_text))
-
-        wb.close()
+                if rows_text:
+                    all_sheets.append('\n'.join([f'[Tabblad: {sheet_name}]', *rows_text]))
+        finally:
+            wb.close()
 
         return {
             'filename': filename,
             'type': 'xlsx',
-            'text': self._truncate('\n\n'.join(all_sheets)),
+            'text': '\n\n'.join(all_sheets),
             'image_data': None,
-            'metadata': {'sheets': list(wb.sheetnames) if hasattr(wb, 'sheetnames') else []},
+            'metadata': {'sheets': sheet_names},
+            'limitations': limitations,
         }
 
     def _process_docx(self, filepath: str, filename: str) -> dict:
@@ -190,16 +202,18 @@ class FileProcessor:
                 parts.append(para.text)
 
         for i, table in enumerate(doc.tables):
-            parts.append(f'\n[Tabel {i + 1}]')
+            rows = []
             for row in table.rows:
                 row_text = ' | '.join(c.text.strip() for c in row.cells)
                 if row_text.replace('|', '').strip():
-                    parts.append(row_text)
+                    rows.append(row_text)
+            if rows:
+                parts.extend([f'\n[Tabel {i + 1}]', *rows])
 
         return {
             'filename': filename,
             'type': 'docx',
-            'text': self._truncate('\n'.join(parts)),
+            'text': '\n'.join(parts),
             'image_data': None,
             'metadata': {},
         }
