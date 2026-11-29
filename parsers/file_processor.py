@@ -186,6 +186,9 @@ class FileProcessor:
         filled_rows = 0
         missing_count = 0
         first_missing = None
+        # Some writers leave the declared range smaller than the actual sheet.
+        values_sheet.reset_dimensions()
+        authored_sheet.reset_dimensions()
         values_rows = values_sheet.iter_rows(values_only=True)
         authored_rows = authored_sheet.iter_rows()
         for values, authored in zip(values_rows, authored_rows, strict=True):
@@ -240,9 +243,14 @@ class FileProcessor:
             table_count += 1
             rows = []
             for row in block.rows:
-                row_text = ' | '.join(c.text.strip() for c in row.cells)
-                if row_text.replace('|', '').strip():
-                    rows.append(row_text)
+                cells = [cell.text.strip() for cell in row.cells]
+                if not any(cell.replace('|', '').strip() for cell in cells):
+                    continue
+                before, after = row.grid_cols_before, row.grid_cols_after
+                if before or after:
+                    if min(before, after) < 0 or before + len(cells) + after > len(block.columns):
+                        raise ValueError('Invalid omitted Word table columns')
+                rows.append(' | '.join(['[Geen cel]'] * before + cells + ['[Geen cel]'] * after))
             if rows:
                 parts.extend([f'\n[Tabel {table_count}]', *rows])
 

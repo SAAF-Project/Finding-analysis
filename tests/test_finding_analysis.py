@@ -12,6 +12,8 @@ from zipfile import ZipFile
 
 import anthropic
 from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 import httpx2
 from office365.sharepoint.files.file import File as SharePointFile
 from openpyxl import Workbook
@@ -39,7 +41,7 @@ def make_docx(text):
     return data
 
 
-def make_formula_workbook(*, missing=False):
+def make_formula_workbook(*, missing=False, stale_dimensions=False):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = 'Controle'
@@ -62,6 +64,8 @@ def make_formula_workbook(*, missing=False):
                 assert cache is not None and cache.text is None
                 # openpyxl writes formulas but does not produce saved results.
                 cache.text = '0'
+                if stale_dimensions:
+                    sheet_xml.find('x:dimension', ns).set('ref', 'A1:D2')
                 data = ET.tostring(sheet_xml)
             target.writestr(member, data)
     saved.seek(0)
@@ -250,10 +254,40 @@ def test_docx_upload_sends_paragraphs_and_tables_in_document_order(client, monke
     assert events[-1]['report']['bronstatus'][-1]['status'] == 'deels gelezen'
 
 
-@pytest.mark.parametrize('missing', [False, True])
-def test_xlsx_request_and_exports_distinguish_missing_and_stored_results(client, monkeypatch, missing):
+def test_docx_omitted_grid_cells_keep_dossier_in_its_own_column(client, monkeypatch):
+    def table_with_omission(column):
+        source = io.BytesIO()
+        doc = Document()
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = 'GOEDGEKEURD'
+        table.cell(0, 1).text = 'AFGEKEURD'
+        table.cell(1, column).text = 'DOSSIER-X'
+        row = table.rows[1]._tr
+        row.remove(row.tc_lst[1 - column])
+        skipped = OxmlElement('w:gridBefore' if column else 'w:gridAfter')
+        skipped.set(qn('w:val'), '1')
+        row.get_or_add_trPr().append(skipped)
+        doc.save(source)
+        source.seek(0)
+        return source
+
+    requests = stream_client(monkeypatch, json.dumps(draft('goed.docx', 'afgekeurd.docx')))
+    events = analyze(client, [(table_with_omission(0), 'goed.docx'),
+                              (table_with_omission(1), 'afgekeurd.docx')])
+    assert len(requests) == 1 and events[-1]['type'] == 'done'
+    blocks = requests[0]['messages'][0]['content'][1:]
+    texts = [json.loads(block['text'].split('\n', 1)[1])['tekst'] for block in blocks]
+    assert 'GOEDGEKEURD | AFGEKEURD\nDOSSIER-X | [Geen cel]' in texts[0]
+    assert 'GOEDGEKEURD | AFGEKEURD\n[Geen cel] | DOSSIER-X' in texts[1]
+    assert events[-1]['report']['metadata']['bestanden_geanalyseerd'] == 2
+
+
+@pytest.mark.parametrize('case', ['stored', 'missing', 'understated-range'])
+def test_xlsx_request_and_exports_distinguish_missing_and_stored_results(client, monkeypatch, case):
+    missing = case != 'stored'
     requests = stream_client(monkeypatch, json.dumps(draft('controle.xlsx')))
-    events = analyze(client, [(make_formula_workbook(missing=missing), 'controle.xlsx')])
+    source = make_formula_workbook(missing=missing, stale_dimensions=case == 'understated-range')
+    events = analyze(client, [(source, 'controle.xlsx')])
     assert len(requests) == 1
     history = json.loads(requests[0]['messages'][0]['content'][1]['text'].split('\n', 1)[1])
     assert 'A | 0 | False | =letterlijke tekst' in history['tekst']
@@ -289,6 +323,44 @@ def test_xlsx_request_and_exports_distinguish_missing_and_stored_results(client,
         assert 'controle.xlsx — deels gelezen' in normalized
         assert notice in normalized
         assert 'Geanalyseerde bronnen zonder gemelde leesbeperking: 0' in normalized
+
+
+def test_partial_scope_is_visible_to_model_without_changing_historical_coverage(client, monkeypatch):
+    def scope_workbook(missing):
+        source = io.BytesIO()
+        workbook = Workbook()
+        workbook.active.title = 'Opdracht'
+        workbook.active['A1'] = 'Controle van dossiers'
+        if missing:
+            workbook.active['A2'] = '=8+9'
+        workbook.save(source)
+        source.seek(0)
+        return source
+
+    requests = stream_client(monkeypatch, json.dumps(draft('bron.docx')))
+    for missing in (False, True):
+        events = analyze(client, [(make_docx('Historische dossiers.'), 'bron.docx')],
+                         engagement_letter=(scope_workbook(missing), 'scope.xlsx'))
+        assert events[-1]['type'] == 'done'
+        report = events[-1]['report']
+        assert report['metadata']['opdrachtbrief_gebruikt'] is True
+        assert report['metadata']['bestanden_geanalyseerd'] == 1
+        assert report['metadata']['bestanden_deels_gelezen'] == 0
+        scope_status = report['bronstatus'][1]
+        assert scope_status['status'] == ('deels gelezen' if missing else 'gelezen')
+
+    assert len(requests) == 2
+    clean, partial = [request['messages'][0]['content'] for request in requests]
+    clean_scope, partial_scope = [json.loads(blocks[0]['text'].split('\n', 1)[1])
+                                 for blocks in (clean, partial)]
+    assert partial_scope['opdrachtbrief'] == clean_scope['opdrachtbrief']
+    assert '=8+9' not in partial_scope['opdrachtbrief']
+    assert 'opdrachtbrief_bronstatus' not in clean_scope
+    assert partial_scope['opdrachtbrief_bronstatus'] == {
+        'status': 'deels gelezen', 'toelichting': scope_status['toelichting'],
+    }
+    assert 'eerste cel A2' in scope_status['toelichting']
+    assert clean[1:] == partial[1:]
 
 
 def test_xlsx_only_missing_formulas_has_no_readable_evidence(client, monkeypatch):
