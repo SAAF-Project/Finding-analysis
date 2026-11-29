@@ -7,6 +7,8 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import anthropic
 from docx import Document
@@ -35,6 +37,35 @@ def make_docx(text):
     doc.save(data)
     data.seek(0)
     return data
+
+
+def make_formula_workbook(*, missing=False):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Controle'
+    sheet.append(['Dossier', 'Aantal', 'Beoordeeld', 'Opmerking'])
+    sheet.append(['A', '=2-2', False, '=letterlijke tekst'])
+    sheet['D2'].data_type = 's'
+    if missing:
+        sheet.append(['B', '=3+5', True, 'Open dossier'])
+        sheet['D5'] = '=1+1'
+    original = io.BytesIO()
+    workbook.save(original)
+    saved = io.BytesIO()
+    ns = {'x': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+    with ZipFile(original) as source, ZipFile(saved, 'w') as target:
+        for member in source.infolist():
+            data = source.read(member)
+            if member.filename == 'xl/worksheets/sheet1.xml':
+                sheet_xml = ET.fromstring(data)
+                cache = sheet_xml.find(".//x:c[@r='B2']/x:v", ns)
+                assert cache is not None and cache.text is None
+                # openpyxl writes formulas but does not produce saved results.
+                cache.text = '0'
+                data = ET.tostring(sheet_xml)
+            target.writestr(member, data)
+    saved.seek(0)
+    return saved
 
 
 def draft(*sources):
@@ -188,6 +219,96 @@ def test_upload_and_download_include_same_validated_concept_and_coverage(client,
         'report.html', 'report.docx', 'report.pdf',
     }
     assert len(directories) == 2 and not any(path.exists() for path in directories)
+
+
+def test_docx_upload_sends_paragraphs_and_tables_in_document_order(client, monkeypatch):
+    def interleaved_source():
+        source = io.BytesIO()
+        doc = Document()
+        doc.add_heading('Afdeling A', 1)
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = 'Bewijs A'
+        doc.add_heading('Afdeling B', 2)
+        doc.add_paragraph('Toelichting B')
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = 'Bewijs B'
+        doc.add_paragraph('Bijlage ' * 600)
+        doc.save(source)
+        source.seek(0)
+        return source
+
+    requests = stream_client(monkeypatch, json.dumps(draft('afdelingen.docx')))
+    events = analyze(client, [(interleaved_source(), 'afdelingen.docx')],
+                     engagement_letter=(interleaved_source(), 'scope.docx'))
+    assert len(requests) == 1 and events[-1]['type'] == 'done'
+    scope_block, history_block = requests[0]['messages'][0]['content']
+    scope = json.loads(scope_block['text'].split('\n', 1)[1])
+    history = json.loads(history_block['text'].split('\n', 1)[1])
+    ordered = '\n# Afdeling A\n\n[Tabel 1]\nBewijs A\n\n## Afdeling B\nToelichting B\n\n[Tabel 2]\nBewijs B'
+    for content in (scope['opdrachtbrief'], history['tekst']):
+        assert content.startswith(ordered)
+        assert len(content) == FileProcessor.MAX_TEXT_PER_FILE
+    assert history['bronstatus']['status'] == 'deels gelezen'
+    assert events[-1]['report']['bronstatus'][-1]['status'] == 'deels gelezen'
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_xlsx_request_and_exports_distinguish_missing_and_stored_results(client, monkeypatch, missing):
+    requests = stream_client(monkeypatch, json.dumps(draft('controle.xlsx')))
+    events = analyze(client, [(make_formula_workbook(missing=missing), 'controle.xlsx')])
+    assert len(requests) == 1
+    history = json.loads(requests[0]['messages'][0]['content'][1]['text'].split('\n', 1)[1])
+    assert 'A | 0 | False | =letterlijke tekst' in history['tekst']
+    done = events[-1]
+    assert done['type'] == 'done', events
+    assert history['bronstatus'] == done['report']['bronstatus'][0]
+    metadata = done['report']['metadata']
+    assert metadata['bestanden_geanalyseerd'] == int(not missing)
+    assert metadata['bestanden_deels_gelezen'] == int(missing)
+    if not missing:
+        assert history['bronstatus']['status'] == 'gelezen'
+        assert '[Geen opgeslagen formule-uitkomst]' not in history['tekst']
+        return
+
+    assert 'B | [Geen opgeslagen formule-uitkomst] | True | Open dossier' in history['tekst']
+    assert '=3+5' not in history['tekst'] and '=1+1' not in history['tekst']
+    assert history['bronstatus']['status'] == 'deels gelezen'
+    notice = 'Op tabblad Controle ontbreken opgeslagen formule-uitkomsten (2 in totaal, eerste cel B3).'
+    assert history['bronstatus']['toelichting'] == notice
+    prefix = f"/download/{done['upload_id']}"
+    with client.get(f'{prefix}/html') as response:
+        assert response.status_code == 200
+        html = response.text
+    with client.get(f'{prefix}/docx') as response:
+        assert response.status_code == 200
+        docx = '\n'.join(p.text for p in Document(io.BytesIO(response.data)).paragraphs)
+    with client.get(f'{prefix}/pdf') as response:
+        assert response.status_code == 200
+        with pdfplumber.open(io.BytesIO(response.data)) as file:
+            pdf = '\n'.join(page.extract_text() or '' for page in file.pages)
+    for output in (done['report_html'], html, docx, pdf):
+        normalized = ' '.join(output.split())
+        assert 'controle.xlsx — deels gelezen' in normalized
+        assert notice in normalized
+        assert 'Geanalyseerde bronnen zonder gemelde leesbeperking: 0' in normalized
+
+
+def test_xlsx_only_missing_formulas_has_no_readable_evidence(client, monkeypatch):
+    file = io.BytesIO()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Berekend'
+    sheet['C4'] = '=2+2'
+    workbook.save(file)
+    file.seek(0)
+    never = Mock(side_effect=AssertionError('A formula without a stored result is not source evidence.'))
+    monkeypatch.setattr(web, 'AuditAgent', never)
+    events = analyze(client, [(file, 'berekend.xlsx')])
+    assert events[-1]['type'] == 'error'
+    assert events[-1]['bronstatus'][0] == {
+        'bestand': 'berekend.xlsx', 'status': 'niet gelezen',
+        'toelichting': 'Op tabblad Berekend ontbreken opgeslagen formule-uitkomsten (1 in totaal, eerste cel C4).',
+    }
+    never.assert_not_called()
+    assert not web.UPLOAD_FOLDER.exists()
 
 
 @pytest.mark.parametrize('case,stop', [

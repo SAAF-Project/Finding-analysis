@@ -47,6 +47,8 @@ De app verwijdert tijdelijke bronbestanden na het uitlezen en houdt alleen de ge
 
 Per bestand wordt maximaal 4.000 tekens verwerkt, met maximaal 15 PDF-pagina’s, 60 gevulde rijen per XLSX-blad en vier afbeeldingen per batch. Er is geen OCR. Leesstatus gaat over de ondersteunde extractie, waaronder tekst en tabellen in DOCX. Controleer altijd de bronlijst en de oorspronkelijke stukken. De bronverwijzing noemt een bestandslabel. De inhoudelijke onderbouwing, het jaar, de selectie en de prioriteit blijven modeladvies.
 
+Bij Word volgen de alinea’s en tabellen op hoofdniveau de volgorde in het document. Bij Excel gebruikt de app de opgeslagen formule-uitkomsten. De bronstatus meldt ontbrekende uitkomsten in de bekeken rijen. Een werkmap zonder leesbare waarden levert geen brontekst op.
+
 Iedere uitvoer vermeldt het conceptkarakter en het model. De tool geeft geen oordeel over conformiteit en verleent geen auditgoedkeuring. Voor gebruik in een audit is expliciete menselijke beoordeling nodig. Zie de criteria en de nog open bewijsvereisten in [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md).
 
 ## Guardrails

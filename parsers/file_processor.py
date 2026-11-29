@@ -1,3 +1,4 @@
+from contextlib import closing
 import os
 import base64
 import io
@@ -60,10 +61,11 @@ class FileProcessor:
                     continue
 
                 text = data['text']
-                if not text.strip() and not data['image_data']:
-                    results.append(self.unread(filename, 'Geen extraheerbare tekst.'))
-                    continue
                 limitations = data.pop('limitations', [])
+                if not text.strip() and not data['image_data']:
+                    reason = ' '.join(limitations) or 'Geen extraheerbare tekst.'
+                    results.append(self.unread(filename, reason))
+                    continue
                 if len(text) > self.MAX_TEXT_PER_FILE:
                     data['text'] = text[:self.MAX_TEXT_PER_FILE]
                     limitations.append(f'Eerste {self.MAX_TEXT_PER_FILE} van {len(text)} tekens verwerkt.')
@@ -156,25 +158,18 @@ class FileProcessor:
     def _process_xlsx(self, filepath: str, filename: str) -> dict:
         import openpyxl
 
-        wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
         all_sheets = []
-
         limitations = []
-        sheet_names = wb.sheetnames
-        try:
+        with (
+            closing(openpyxl.load_workbook(filepath, data_only=True, read_only=True)) as values,
+            closing(openpyxl.load_workbook(filepath, read_only=True)) as authored,
+        ):
+            sheet_names = values.sheetnames
             for sheet_name in sheet_names:
-                rows_text = []
-                for row in wb[sheet_name].iter_rows(values_only=True):
-                    if not any(v is not None for v in row):
-                        continue
-                    if len(rows_text) == self.MAX_ROWS_PER_SHEET:
-                        limitations.append(f'{sheet_name}: eerste {self.MAX_ROWS_PER_SHEET} gevulde rijen verwerkt.')
-                        break
-                    rows_text.append(' | '.join('' if v is None else str(v) for v in row))
+                rows_text, sheet_limits = self._xlsx_sheet_text(values[sheet_name], authored[sheet_name])
+                limitations.extend(sheet_limits)
                 if rows_text:
                     all_sheets.append('\n'.join([f'[Tabblad: {sheet_name}]', *rows_text]))
-        finally:
-            wb.close()
 
         return {
             'filename': filename,
@@ -185,30 +180,71 @@ class FileProcessor:
             'limitations': limitations,
         }
 
+    def _xlsx_sheet_text(self, values_sheet, authored_sheet) -> tuple[list[str], list[str]]:
+        rows_text = []
+        limitations = []
+        filled_rows = 0
+        missing_count = 0
+        first_missing = None
+        values_rows = values_sheet.iter_rows(values_only=True)
+        authored_rows = authored_sheet.iter_rows()
+        for values, authored in zip(values_rows, authored_rows, strict=True):
+            missing = [
+                index for index, (value, cell) in enumerate(zip(values, authored, strict=True))
+                if value is None and cell.data_type == 'f'
+            ]
+            if not missing and all(value is None for value in values):
+                continue
+            if filled_rows == self.MAX_ROWS_PER_SHEET:
+                limitations.append(f'{values_sheet.title}: eerste {self.MAX_ROWS_PER_SHEET} gevulde rijen verwerkt.')
+                break
+            filled_rows += 1
+            if missing:
+                missing_count += len(missing)
+                if first_missing is None:
+                    first_missing = authored[missing[0]].coordinate
+
+            row_text = ['' if value is None else str(value) for value in values]
+            if any(value.strip() for value in row_text):
+                for index in missing:
+                    row_text[index] = '[Geen opgeslagen formule-uitkomst]'
+                rows_text.append(' | '.join(row_text))
+
+        if missing_count:
+            limitations.append(
+                f'Op tabblad {values_sheet.title} ontbreken opgeslagen formule-uitkomsten '
+                f'({missing_count} in totaal, eerste cel {first_missing}).'
+            )
+        return rows_text, limitations
+
     def _process_docx(self, filepath: str, filename: str) -> dict:
         from docx import Document
+        from docx.text.paragraph import Paragraph
 
         doc = Document(filepath)
         parts = []
+        table_count = 0
 
-        for para in doc.paragraphs:
-            if not para.text.strip():
+        for block in doc.iter_inner_content():
+            if isinstance(block, Paragraph):
+                text = block.text
+                if not text.strip():
+                    continue
+                if block.style.name.startswith('Heading'):
+                    level_str = block.style.name.replace('Heading', '').strip()
+                    level = int(level_str) if level_str.isdigit() else 2
+                    text = '\n' + '#' * level + ' ' + text
+                parts.append(text)
                 continue
-            if para.style.name.startswith('Heading'):
-                level_str = para.style.name.replace('Heading', '').strip()
-                level = int(level_str) if level_str.isdigit() else 2
-                parts.append('\n' + '#' * level + ' ' + para.text)
-            else:
-                parts.append(para.text)
 
-        for i, table in enumerate(doc.tables):
+            table_count += 1
             rows = []
-            for row in table.rows:
+            for row in block.rows:
                 row_text = ' | '.join(c.text.strip() for c in row.cells)
                 if row_text.replace('|', '').strip():
                     rows.append(row_text)
             if rows:
-                parts.extend([f'\n[Tabel {i + 1}]', *rows])
+                parts.extend([f'\n[Tabel {table_count}]', *rows])
 
         return {
             'filename': filename,
