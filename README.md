@@ -1,5 +1,7 @@
 # Finding-analysis · AuditRepAnalysis
 
+## Overzicht / Overview
+
 Finding-analysis ondersteunt de voorbereiding van een audit. Het leest historische auditdocumenten, geeft Claude de uitgelezen bronnen en auditscope, en maakt een Nederlandstalig concept met eerdere bevindingen, een relevantietoelichting per bevinding, prioriteit en aandachtspunten. Een auditor controleert de bronnen en beslist zelf wat in de audit wordt gebruikt.
 
 ## Input en output
@@ -41,7 +43,7 @@ De app stuurt de uitgelezen brontekst, geselecteerde afbeeldingen, opdrachtbrief
 
 De app verwijdert tijdelijke bronbestanden na het uitlezen en houdt alleen de gegenereerde concepten in `uploads/<id>/`. Verwijder de lokale conceptrapporten wanneer ze niet meer nodig zijn. Die rapporten kunnen passages en bestandsnamen bevatten. De app heeft geen accounts of automatische bewaartermijn voor downloads.
 
-## Beperkingen en menselijke beoordeling
+## Beperkingen en menselijke beoordeling / Limitations
 
 Per bestand wordt maximaal 4.000 tekens verwerkt, met maximaal 15 PDF-pagina’s, 60 gevulde rijen per XLSX-blad en vier afbeeldingen per batch. Er is geen OCR. Leesstatus gaat over de ondersteunde extractie, waaronder tekst en tabellen in DOCX. Controleer altijd de bronlijst en de oorspronkelijke stukken. De bronverwijzing noemt een bestandslabel. De inhoudelijke onderbouwing, het jaar, de selectie en de prioriteit blijven modeladvies.
 
