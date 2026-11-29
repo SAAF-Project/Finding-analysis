@@ -5,11 +5,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import anthropic
 from docx import Document
 import httpx2
+from office365.sharepoint.files.file import File as SharePointFile
 from openpyxl import Workbook
 import pdfplumber
 from PIL import Image
@@ -55,7 +57,8 @@ def client(monkeypatch, tmp_path):
     return web.app.test_client()
 
 
-def stream_client(monkeypatch, text, *, stop='end_turn', thinking=False, terminal=True):
+def stream_client(monkeypatch, text, *, stop='end_turn', thinking=False, terminal=True,
+                  split_blocks=False, transform_events=None):
     requests = []
 
     def handler(request):
@@ -78,17 +81,23 @@ def stream_client(monkeypatch, text, *, stop='end_turn', thinking=False, termina
             ])
             index = 1
         if text is not None:
-            events.append({'type': 'content_block_start', 'index': index,
-                           'content_block': {'type': 'text', 'text': ''}})
-            cut = len(text) // 2
-            for chunk in (text[:cut], text[cut:]):
-                events.append({'type': 'content_block_delta', 'index': index,
-                               'delta': {'type': 'text_delta', 'text': chunk}})
-            events.append({'type': 'content_block_stop', 'index': index})
+            midpoint = len(text) // 2
+            visible_blocks = [text[:midpoint], text[midpoint:]] if split_blocks else [text]
+            for block in visible_blocks:
+                events.append({'type': 'content_block_start', 'index': index,
+                               'content_block': {'type': 'text', 'text': ''}})
+                cut = len(block) // 2
+                for chunk in (block[:cut], block[cut:]):
+                    events.append({'type': 'content_block_delta', 'index': index,
+                                   'delta': {'type': 'text_delta', 'text': chunk}})
+                events.append({'type': 'content_block_stop', 'index': index})
+                index += 1
         events.append({'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None},
                        'usage': {'output_tokens': 120}})
         if terminal:
             events.append({'type': 'message_stop'})
+        if transform_events:
+            transform_events(events)
         body = ''.join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
         return httpx2.Response(200, headers={'content-type': 'text/event-stream'}, text=body)
 
@@ -125,7 +134,8 @@ def test_upload_and_download_include_same_validated_concept_and_coverage(client,
         (io.BytesIO(b'Geen geldig document.'), 'kapot.docx'),
         (io.BytesIO(b'Ongeschikt formaat.'), 'invoer.txt'),
     ]
-    requests = stream_client(monkeypatch, json.dumps(draft('notities.docx', 'notities_2.docx')), thinking=True)
+    requests = stream_client(monkeypatch, json.dumps(draft('notities.docx', 'notities_2.docx')),
+                             thinking=True, split_blocks=True)
     events = analyze(client, files, lookback_years='4', keywords='dossiervorming',
                      engagement_letter=(make_docx('Scope: auditdossiers.'), 'scope.docx'))
     assert len(requests) == 1
@@ -214,6 +224,59 @@ def test_invalid_or_incomplete_model_output_creates_no_export(client, monkeypatc
     assert not web.UPLOAD_FOLDER.exists()
 
 
+@pytest.mark.parametrize('fault', [
+    'non-assistant', 'open-block', 'unmatched-delta', 'duplicate-close',
+    'missing-end-turn', 'second-message', 'unconfigured-tool-block',
+])
+def test_invalid_anthropic_event_lifecycle_creates_no_export(client, monkeypatch, fault):
+    def transform(events):
+        close = next(i for i, event in enumerate(events) if event['type'] == 'content_block_stop')
+        if fault == 'non-assistant':
+            events[0]['message']['role'] = 'user'
+        elif fault == 'open-block':
+            del events[close]
+        elif fault == 'unmatched-delta':
+            events[2]['index'] = 4
+        elif fault == 'duplicate-close':
+            events.insert(close, dict(events[close]))
+        elif fault == 'missing-end-turn':
+            del events[-2]
+        elif fault == 'second-message':
+            events.append(events[0])
+        elif fault == 'unconfigured-tool-block':
+            events[close + 1:close + 1] = [
+                {'type': 'content_block_start', 'index': 1, 'content_block': {
+                    'type': 'tool_use', 'id': 'fixture-use', 'name': 'unconfigured', 'input': {},
+                }},
+                {'type': 'content_block_stop', 'index': 1},
+            ]
+
+    requests = stream_client(monkeypatch, json.dumps(draft('historisch.docx')), transform_events=transform)
+    events = analyze(client, [(make_docx('Synthetische brontekst.'), 'historisch.docx')])
+    assert len(requests) == 1
+    assert events[-1] == {'type': 'error', 'message': 'Claude heeft geen volledig, bruikbaar antwoord gegeven.'}
+    assert not web.UPLOAD_FOLDER.exists()
+
+
+def test_image_engagement_letter_is_unread_and_absent_from_provider(client, monkeypatch):
+    image = io.BytesIO()
+    Image.new('RGB', (64, 48), '#4682b4').save(image, format='PNG')
+    image.seek(0)
+    requests = stream_client(monkeypatch, json.dumps(draft('proef.docx')))
+    events = analyze(client, [(make_docx('Synthetische brontekst.'), 'proef.docx')],
+                     engagement_letter=(image, 'scope.png'))
+    assert len(requests) == 1 and events[-1]['type'] == 'done'
+    blocks = requests[0]['messages'][0]['content']
+    parameters = json.loads(blocks[0]['text'].split('\n', 1)[1])
+    assert parameters['opdrachtbrief'] == ''
+    assert all(block['type'] == 'text' and 'scope.png' not in block['text'] for block in blocks)
+    report = events[-1]['report']
+    assert report['metadata']['opdrachtbrief_gebruikt'] is False
+    assert {'bestand': 'scope.png', 'status': 'niet gelezen',
+            'toelichting': 'Een opdrachtbrief vereist extraheerbare tekst.',
+            'rol': 'opdrachtbrief'} in report['bronstatus']
+
+
 def test_empty_advisory_and_sharepoint_failure_use_local_scope(client, monkeypatch):
     find = Mock(side_effect=ConnectionError('Interne fixturetekst.'))
     monkeypatch.setattr(web.SharePointConnector, 'fetch_files', find)
@@ -230,6 +293,72 @@ def test_empty_advisory_and_sharepoint_failure_use_local_scope(client, monkeypat
     assert 'Het concept bevat geen relevante bevindingen.' in done['report_html']
     assert 'SharePoint-bestanden konden niet volledig worden opgehaald.' in done['report_html']
     assert 'Interne fixturetekst.' not in json.dumps(result)
+
+
+@pytest.mark.parametrize('failure', [None, 'empty', 'partial-error'])
+def test_sharepoint_native_deferred_download_keeps_stream_open_and_confines_cleanup(
+    tmp_path, monkeypatch, failure,
+):
+    local_bytes = make_docx('Vooraf aanwezige lokale bron.').getvalue()
+    remote_bytes = make_docx('Synthetische SharePoint-bron.').getvalue()
+    prior = tmp_path / 'bron.docx'
+    prior.write_bytes(local_bytes)
+    queue = []
+
+    class DeferredFile:
+        download = SharePointFile.download
+
+        def __init__(self, name, data, incomplete=False):
+            self.name = name
+            self.data = data
+            self.incomplete = incomplete
+
+        def ensure_property(self, name):
+            assert name == 'ServerRelativePath'
+            return SimpleNamespace(after_execute=lambda callback: callback(None))
+
+        def get_content(self):
+            def schedule(callback):
+                def complete():
+                    callback(SimpleNamespace(value=self.data))
+                    if self.incomplete:
+                        raise OSError('Synthetische onderbreking na gedeeltelijke bytes.')
+                queue.append(complete)
+            return SimpleNamespace(after_execute=schedule)
+
+    remote = [DeferredFile('bron.docx', remote_bytes)]
+    if failure:
+        remote.append(DeferredFile('onderbroken.docx', b'' if failure == 'empty' else b'deel',
+                                   incomplete=failure == 'partial-error'))
+
+    class Context:
+        web = SimpleNamespace(title='Synthetische bibliotheek',
+                              get_folder_by_server_relative_url=lambda _: SimpleNamespace(files=remote))
+
+        def __init__(self, url):
+            assert url == 'https://example.invalid'
+
+        def with_credentials(self, _credentials):
+            return self
+
+        def load(self, _resource):
+            pass
+
+        def execute_query(self):
+            while queue:
+                queue.pop(0)()
+
+    monkeypatch.setattr('office365.sharepoint.client_context.ClientContext', Context)
+    args = ('https://example.invalid', '/synthetisch', 'fixture', 'fixture', str(tmp_path))
+    if failure:
+        with pytest.raises(OSError, match='geen gedownloade bytes|gedeeltelijke bytes'):
+            web.SharePointConnector().fetch_files(*args)
+    else:
+        assert web.SharePointConnector().fetch_files(*args) == [str(tmp_path / 'bron_2.docx')]
+    assert prior.read_bytes() == local_bytes
+    assert (tmp_path / 'bron_2.docx').read_bytes() == remote_bytes
+    assert Document(tmp_path / 'bron_2.docx').paragraphs[0].text == 'Synthetische SharePoint-bron.'
+    assert not (tmp_path / 'onderbroken.docx').exists()
 
 
 def test_unreadable_only_reports_reason_without_opening_model(client, monkeypatch):

@@ -56,9 +56,16 @@ class SharePointConnector:
         downloaded: list[str] = []
         for sp_file in supported:
             local_path = unique_source_path(Path(download_dir), sp_file.name)
-            with open(local_path, 'wb') as fh:
-                sp_file.download(fh)
-            ctx.execute_query()
+            fh = local_path.open('xb')
+            try:
+                with fh:
+                    sp_file.download(fh)
+                    ctx.execute_query()
+                    if fh.tell() == 0:
+                        raise OSError('SharePoint-bestand bevat geen gedownloade bytes.')
+            except BaseException:
+                local_path.unlink(missing_ok=True)
+                raise
             _log(f'  ↓ {sp_file.name}')
             downloaded.append(str(local_path))
 

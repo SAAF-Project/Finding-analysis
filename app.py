@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, render_template, request, send_file, stream_with_context
 
 from agent.audit_agent import AuditAgent
-from parsers.file_processor import FileProcessor, SUPPORTED_EXTENSIONS
+from parsers.file_processor import FileProcessor, IMAGE_EXTENSIONS, SUPPORTED_EXTENSIONS
 from parsers.sharepoint_connector import SharePointConnector
 from parsers.source_files import unique_source_path
 from report.report_generator import ReportGenerator
@@ -71,7 +71,10 @@ def analyze():
             file.save(path)
             paths.append(str(path))
         if engagement and engagement.filename:
-            if Path(engagement.filename).suffix.lower() in SUPPORTED_EXTENSIONS:
+            suffix = Path(engagement.filename).suffix.lower()
+            if suffix in IMAGE_EXTENSIONS:
+                engagement_data = processor.unread(engagement.filename, 'Een opdrachtbrief vereist extraheerbare tekst.')
+            elif suffix in SUPPORTED_EXTENSIONS:
                 context = source_dir / 'opdrachtbrief'
                 context.mkdir()
                 engagement_path = unique_source_path(context, engagement.filename)
