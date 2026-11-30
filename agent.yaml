@@ -16,6 +16,8 @@ mandate:
     - request_anthropic_analysis
     - write_local_draft_exports
   forbidden_actions:
+    - action: change_own_config
+      rationale: "De analyse geeft het model geen hulpmiddel om instellingen te wijzigen. Wijzigingen aan mandaat, prompt en vaste modelkeuze gaan via een pull request."
     - action: approve_audit_work
       rationale: "De auditor controleert de bron en beslist over gebruik en vervolg."
     - action: alter_source_material_or_publish_results
