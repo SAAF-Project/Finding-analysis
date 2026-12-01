@@ -1,5 +1,5 @@
 # Finding-analysis
-The AuditRepAnalysis agent automates previous audit report reviews by analyzing historical findings and scoring their relevance to current audit objectives. It filters key issues for follow-up and drafts new findings with risk scores, saving time and removing subjectivity for auditors preparing for engagements.
+The AuditRepAnalysis agent automates previous audit report reviews by analyzing historical findings and scoring their relevance to current audit objectives. It filters key issues for follow-up and drafts new findings with risk scores, supporting auditors preparing for engagements.
 
 ## Input
 
@@ -27,7 +27,17 @@ cp .env.example .env   # optional: set ANTHROPIC_API_KEY, or enter the key in th
 python app.py
 ```
 
-Then open http://localhost:5000. Run it on your own machine only: there is no login, and uploaded documents stay in `uploads/` until you delete them. Document content is sent to the Anthropic API.
+Open http://localhost:5000 with synthetic documents. The application uses the Flask development server without sign-in. Keep this demo on your own machine.
+
+## Data handling and review
+
+The current prototype sends extracted document content and the analysis context to the Anthropic Messages API. Uploaded files remain in the local `uploads/` directory until you remove them. SharePoint imports are optional. Confirm processing region and retention for your account before considering any use beyond the synthetic demo.
+
+The parser caps the amount of material it reads. Scanned PDFs require OCR before the current parser can use their text. Treat the output as a planning draft and verify each proposed finding against the source before use.
+
+## Stewardship
+
+The contributor named in [AUDIT-CRITERIA.md](AUDIT-CRITERIA.md) and the [current temporary SAAF code owners](.github/CODEOWNERS) are recorded separately. A licence decision remains open.
 
 ## Audit criteria
 
