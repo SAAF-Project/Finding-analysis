@@ -41,6 +41,30 @@ Framework caveats, stated honestly: the EU AI Act articles are used as a good-pr
 
 Each criterion states what a tester checks. Where the current code is known not to meet it, that is said inline. All test data must be synthetic.
 
+### Criterion identifiers and evidence types
+
+Use `CO-` followed by the criterion number below. For example, criterion `1.1`
+is `CO-1.1`. The assignments in this table follow
+[knarayanareddy’s contribution in PR #5](https://github.com/SAAF-Project/Finding-analysis/pull/5).
+This AI-assisted documentation update was prepared for the SAAF symposium on
+8 December 2026.
+
+`[code]` identifies an objective a deterministic assertion can check on supplied
+inputs or outputs. Where an assertion compares real model runs, the run evidence
+is also required. `[llm]` identifies an objective requiring separate assessment
+of model judgment. A recorded ID or tag is a criterion definition. Execution and
+its outcome need revision-bound evidence of their own. Model-dependent criteria
+remain **Not assessed** where that evidence is absent.
+
+| Objective | `[code]` | `[llm]` |
+| --- | --- | --- |
+| CO-1 | `CO-1.2`, `CO-1.5`, `CO-1.6` | `CO-1.1`, `CO-1.3`, `CO-1.4` |
+| CO-2 | `CO-2.2`, `CO-2.4`, `CO-2.5`, `CO-2.6`, `CO-2.7` | `CO-2.1`, `CO-2.3` |
+| CO-3 | `CO-3.2`, `CO-3.3` | `CO-3.1`, `CO-3.4`, `CO-3.5` |
+| CO-4 | `CO-4.1`, `CO-4.2`, `CO-4.3`, `CO-4.4`, `CO-4.5` | — |
+| CO-5 | `CO-5.1`, `CO-5.2`, `CO-5.3`, `CO-5.4`, `CO-5.5`, `CO-5.6`, `CO-5.7` | — |
+| CO-6 | `CO-6.2`, `CO-6.3`, `CO-6.4` | `CO-6.1` |
+
 ### CO-1 — Grounded and traceable
 
 - **1.1** Given synthetic documents containing a known set of findings, every `bevinding` in the output can be matched to a passage in the file named in its `bron`. **Limitation, stated honestly:** `bron` is a filename only — there is no page, slide, sheet or quote, so the tester (and the auditor) has to search the file by hand.
