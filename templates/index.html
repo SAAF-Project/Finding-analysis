@@ -14,7 +14,7 @@
       <span class="header-icon">🔍</span>
       <div>
         <h1>Multimodal Audit Intelligence Agent</h1>
-        <p class="header-sub">GIAS 13.2 Compliant · Historical Risk Analysis · Claude AI Powered</p>
+        <p class="header-sub">Historische auditbevindingen voor beoordeling door de auditor</p>
       </div>
     </div>
   </div>
@@ -27,6 +27,7 @@
 
     <!-- ── Sectie 1: Document bronnen ── -->
     <h2 class="section-title">1. Audit Documenten</h2>
+    <p class="form-hint">Bij analyse gaan de uitgelezen tekst en geselecteerde afbeeldingen, de opdrachtbrief en zoektermen naar Anthropic. Gebruik deze lokale proef met synthetische bestanden.</p>
 
     <div class="source-tabs">
       <button class="tab-btn tab-active" data-tab="local">📁 Lokale bestanden</button>
@@ -40,7 +41,7 @@
         <p class="drop-main">Sleep bestanden hiernaartoe of <span class="link">klik om te selecteren</span></p>
         <p class="drop-hint">PDF, PPTX, XLSX, DOCX, PNG, JPG, WebP — max 200 MB totaal</p>
         <input type="file" id="file-input" multiple
-               accept=".pdf,.pptx,.xlsx,.xls,.docx,.png,.jpg,.jpeg,.gif,.webp">
+               accept=".pdf,.pptx,.xlsx,.docx,.png,.jpg,.jpeg,.gif,.webp">
       </div>
       <div id="file-list" class="file-list"></div>
     </div>
@@ -154,10 +155,10 @@
         <div class="input-wrap">
           <input type="password" id="api-key" class="input-field"
                  placeholder="sk-ant-api03-..."
-                 value="{{ default_api_key }}">
+                 data-server-key="{{ 'true' if has_server_api_key else 'false' }}">
           <button class="eye-btn" id="toggle-key" title="Toon/verberg key">👁</button>
         </div>
-        <p class="form-hint">Je API key wordt niet opgeslagen op de server.</p>
+        <p class="form-hint">{{ 'De app gebruikt de ingestelde serversleutel als je dit veld leeg laat.' if has_server_api_key else 'Je sleutel wordt alleen gebruikt voor deze analyse.' }}</p>
       </div>
     </div>
 
@@ -172,21 +173,7 @@
 
     <div id="progress-steps" class="progress-steps"></div>
 
-    <div id="thinking-box" class="thinking-box hidden">
-      <div class="thinking-header">
-        <span class="pulse-dot"></span>
-        <strong>Claude analyseert diepgaand (extended thinking)...</strong>
-      </div>
-      <div id="thinking-text" class="thinking-text"></div>
-    </div>
-
-    <div id="stream-box" class="stream-box hidden">
-      <div class="stream-header">
-        <span>📝 Rapport wordt gegenereerd</span>
-        <span id="token-count" class="token-count">0 tokens</span>
-      </div>
-      <div id="stream-text" class="stream-text"></div>
-    </div>
+    <button id="return-to-input" class="btn btn-secondary hidden">Terug naar instellingen</button>
   </section>
 
   <!-- ═══ RAPPORT SECTIE ══════════════════════════════════════════════ -->

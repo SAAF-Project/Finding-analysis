@@ -1,8 +1,8 @@
-import os
+from pathlib import Path
 from typing import Callable
 
-SUPPORTED_EXTENSIONS = {'.pdf', '.pptx', '.xlsx', '.xls', '.docx',
-                        '.png', '.jpg', '.jpeg', '.gif', '.webp'}
+from parsers.file_processor import SUPPORTED_EXTENSIONS
+from parsers.source_files import unique_source_path
 
 
 class SharePointConnector:
@@ -49,18 +49,24 @@ class SharePointConnector:
         ctx.load(files)
         ctx.execute_query()
 
-        supported = [f for f in files
-                     if os.path.splitext(f.name)[1].lower() in SUPPORTED_EXTENSIONS]
+        supported = [f for f in files if Path(f.name).suffix.lower() in SUPPORTED_EXTENSIONS]
 
         _log(f'{len(supported)} ondersteunde bestanden gevonden in SharePoint map')
 
         downloaded: list[str] = []
         for sp_file in supported:
-            local_path = os.path.join(download_dir, sp_file.name)
-            with open(local_path, 'wb') as fh:
-                sp_file.download(fh)
-            ctx.execute_query()
+            local_path = unique_source_path(Path(download_dir), sp_file.name)
+            fh = local_path.open('xb')
+            try:
+                with fh:
+                    sp_file.download(fh)
+                    ctx.execute_query()
+                    if fh.tell() == 0:
+                        raise OSError('SharePoint-bestand bevat geen gedownloade bytes.')
+            except BaseException:
+                local_path.unlink(missing_ok=True)
+                raise
             _log(f'  ↓ {sp_file.name}')
-            downloaded.append(local_path)
+            downloaded.append(str(local_path))
 
         return downloaded

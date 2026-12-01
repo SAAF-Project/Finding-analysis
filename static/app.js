@@ -8,7 +8,6 @@
 let selectedFiles = [];
 let engagementFile = null;
 let currentUploadId = null;
-let tokenCount = 0;
 
 // ── DOM references ──────────────────────────────────────────────────────────
 const dropZone    = document.getElementById('drop-zone');
@@ -29,11 +28,7 @@ const engagementRemove = document.getElementById('engagement-remove');
 const uploadSection   = document.getElementById('upload-section');
 const progressSection = document.getElementById('progress-section');
 const progressSteps   = document.getElementById('progress-steps');
-const thinkingBox     = document.getElementById('thinking-box');
-const thinkingText    = document.getElementById('thinking-text');
-const streamBox       = document.getElementById('stream-box');
-const streamText      = document.getElementById('stream-text');
-const tokenCountEl    = document.getElementById('token-count');
+const returnToInput = document.getElementById('return-to-input');
 
 const reportSection  = document.getElementById('report-section');
 const reportContent  = document.getElementById('report-content');
@@ -89,17 +84,13 @@ function updateAnalyzeBtn() {
   const activeTab = document.querySelector('.tab-btn.tab-active')?.dataset?.tab;
   const hasFiles = selectedFiles.length > 0;
   const hasSP = activeTab === 'sharepoint' && allSpFilled();
-  const hasKey = !!apiKeyInput.value.trim();
+  const hasKey = Boolean(apiKeyInput.value.trim()) || apiKeyInput.dataset.serverKey === 'true';
   analyzeBtn.disabled = !(hasFiles || hasSP) || !hasKey;
 }
 
 // ── Local file management ──────────────────────────────────────────────────
 function addFiles(newFiles) {
-  for (const file of newFiles) {
-    if (!selectedFiles.some(f => f.name === file.name && f.size === file.size)) {
-      selectedFiles.push(file);
-    }
-  }
+  selectedFiles.push(...newFiles);
   renderFileList();
 }
 
@@ -194,6 +185,7 @@ function addProgressStep(msg, type = 'active') {
 }
 
 function setStepError(msg) {
+  returnToInput.classList.remove('hidden');
   const last = progressSteps.lastElementChild;
   if (last) {
     last.classList.remove('step-active', 'step-done');
@@ -211,18 +203,14 @@ async function startAnalysis() {
   const hasFiles = selectedFiles.length > 0;
   const hasSP = activeTab === 'sharepoint' && allSpFilled();
 
-  if ((!hasFiles && !hasSP) || !apiKeyInput.value.trim()) return;
+  if (analyzeBtn.disabled) return;
 
   // Switch to progress view
   uploadSection.classList.add('hidden');
   progressSection.classList.remove('hidden');
   reportSection.classList.add('hidden');
   progressSteps.innerHTML = '';
-  thinkingBox.classList.add('hidden');
-  streamBox.classList.add('hidden');
-  thinkingText.textContent = '';
-  streamText.textContent = '';
-  tokenCount = 0;
+  returnToInput.classList.add('hidden');
 
   const label = hasSP && !hasFiles ? 'SharePoint map ophalen...'
               : hasFiles && hasSP   ? `${selectedFiles.length} bestand(en) + SharePoint verwerken...`
@@ -278,7 +266,6 @@ async function startAnalysis() {
     }
   } catch (err) {
     setStepError(err.message);
-    console.error(err);
   }
 }
 
@@ -286,32 +273,6 @@ function handleStreamEvent(event) {
   switch (event.type) {
     case 'progress':
       addProgressStep(event.message);
-      break;
-
-    case 'thinking_start':
-      thinkingBox.classList.remove('hidden');
-      addProgressStep(event.message || 'Extended thinking actief...');
-      break;
-
-    case 'thinking':
-      if (event.text) {
-        thinkingText.textContent += event.text + ' ';
-        thinkingText.scrollTop = thinkingText.scrollHeight;
-      }
-      break;
-
-    case 'text_start':
-      streamBox.classList.remove('hidden');
-      addProgressStep(event.message || 'JSON rapport wordt gegenereerd...');
-      break;
-
-    case 'token':
-      if (event.text) {
-        streamText.textContent += event.text;
-        streamText.scrollTop = streamText.scrollHeight;
-        tokenCount += event.text.length;
-        tokenCountEl.textContent = `~${Math.round(tokenCount / 4)} tokens`;
-      }
       break;
 
     case 'done': {
@@ -325,7 +286,7 @@ function handleStreamEvent(event) {
       }
       addProgressStep('Rapport klaar!', 'done');
       currentUploadId = event.upload_id;
-      renderReport(event.report);
+      reportContent.innerHTML = event.report_html;
       setTimeout(() => {
         progressSection.classList.add('hidden');
         reportSection.classList.remove('hidden');
@@ -336,77 +297,11 @@ function handleStreamEvent(event) {
 
     case 'error':
       setStepError(event.message || 'Onbekende fout');
-      console.error('Analyse fout:', event);
+      for (const source of event.bronstatus || []) {
+        addProgressStep(source.bestand + ' — ' + source.toelichting, 'error');
+      }
       break;
   }
-}
-
-// ── Overzicht renderer ──────────────────────────────────────────────────────
-function renderReport(r) {
-  const meta = r.metadata || {};
-  let html = '';
-
-  // Metadata balk
-  const aantalBestanden = meta.bestanden_geanalyseerd || 0;
-  const kijktermijn = meta.kijktermijn_jaren || 0;
-  const datum = meta.analysedatum || '';
-  html += `
-  <div class="ov-meta-balk">
-    <span>📁 ${aantalBestanden} bestand(en) geanalyseerd</span>
-    <span>📅 Kijktermijn: ${kijktermijn} jaar</span>
-    <span>🗓 ${datum}</span>
-  </div>`;
-
-  // Samenvatting
-  if (r.samenvatting) {
-    html += `
-    <div class="ov-samenvatting">
-      <strong>Samenvatting</strong>
-      <p>${escHtml(r.samenvatting)}</p>
-    </div>`;
-  }
-
-  // Relevante bevindingen
-  if (r.bevindingen && r.bevindingen.length) {
-    // Groepeer op prioriteit
-    const hoog   = r.bevindingen.filter(b => b.prioriteit === 'Hoog');
-    const middel = r.bevindingen.filter(b => b.prioriteit === 'Middel');
-    const laag   = r.bevindingen.filter(b => b.prioriteit !== 'Hoog' && b.prioriteit !== 'Middel');
-
-    html += `<div class="ov-sectie"><h3 class="ov-sectie-titel">Relevante bevindingen</h3>`;
-
-    for (const [groep, items] of [['Hoog', hoog], ['Middel', middel], ['Laag', laag]]) {
-      if (!items.length) continue;
-      html += `<div class="ov-prio-label ov-prio-${groep}">${groep} prioriteit</div>`;
-      for (const b of items) {
-        html += `
-        <div class="ov-bevinding ov-bev-${escHtml(groep)}">
-          <div class="ov-bev-header">
-            <span class="ov-bev-bron">📎 ${escHtml(b.bron || '')}</span>
-            ${b.jaar ? `<span class="ov-bev-jaar">${escHtml(b.jaar)}</span>` : ''}
-          </div>
-          <div class="ov-bev-tekst">${escHtml(b.bevinding || '')}</div>
-          <div class="ov-bev-relevantie">↳ ${escHtml(b.relevantie || '')}</div>
-        </div>`;
-      }
-    }
-    html += `</div>`;
-  }
-
-  // Aandachtspunten
-  if (r.aandachtspunten && r.aandachtspunten.length) {
-    html += `<div class="ov-sectie"><h3 class="ov-sectie-titel">Aandachtspunten voor de auditor</h3>`;
-    for (const ap of r.aandachtspunten) {
-      html += `
-      <div class="ov-aandacht">
-        <div class="ov-aandacht-titel">⚠ ${escHtml(ap.onderwerp || '')}</div>
-        <div class="ov-aandacht-tekst">${escHtml(ap.toelichting || '')}</div>
-      </div>`;
-    }
-    html += `</div>`;
-  }
-
-  reportContent.innerHTML = html;
 }
 
 // ── Downloads ───────────────────────────────────────────────────────────────
@@ -425,7 +320,6 @@ newAnalysisBtn.addEventListener('click', () => {
   selectedFiles = [];
   engagementFile = null;
   currentUploadId = null;
-  tokenCount = 0;
   fileList.innerHTML = '';
   fileList.classList.add('hidden');
   engagementFilename.classList.add('hidden');
@@ -435,6 +329,12 @@ newAnalysisBtn.addEventListener('click', () => {
   document.getElementById('keywords').value = '';
   updateAnalyzeBtn();
   reportSection.classList.add('hidden');
+  uploadSection.classList.remove('hidden');
+  uploadSection.scrollIntoView({ behavior: 'smooth' });
+});
+
+returnToInput.addEventListener('click', () => {
+  progressSection.classList.add('hidden');
   uploadSection.classList.remove('hidden');
   uploadSection.scrollIntoView({ behavior: 'smooth' });
 });
