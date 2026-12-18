@@ -60,3 +60,7 @@ Analyse leest gekozen bronnen en schrijft lokale conceptdownloads. Een facultati
 De repository bevat nog geen vastgelegde licentie. De oorspronkelijke documentatie noemt Amber van der Weijden bij het ontwikkelwerk. De [tijdelijke SAAF-code-eigenaar](.github/CODEOWNERS) behandelt reviews. Structureel onderhouderschap vereist bevestiging.
 
 AI-assisted reconciliation for the SAAF symposium on 8 December 2026. The contributor work from [#5](https://github.com/SAAF-Project/Finding-analysis/pull/5), [#8](https://github.com/SAAF-Project/Finding-analysis/pull/8) and [#9](https://github.com/SAAF-Project/Finding-analysis/pull/9) remains in the Git history.
+
+## Licence
+
+The [MIT licence](LICENSE) covers Mathijs Schouten’s own contributions. Other authors retain their rights.
